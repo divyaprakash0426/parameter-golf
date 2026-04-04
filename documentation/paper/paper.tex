@@ -1,0 +1,278 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\graphicspath{{../diagrams/}{documentation/diagrams/}}
+\usepackage{subcaption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+
+\title{A Cross-Disciplinary Byte-Level Recursive Transformer for Compact Language Modeling}
+\author{Divyaprakash Dhurandhar}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a byte-level recursive transformer for compact language modeling that combines shared-depth recurrence, an mHC-lite-inspired carry mixer, absorbed low-rank causal attention with a rotary positional branch, a KAN-style feedforward sublayer, loop-conditioned routed LoRA experts, and training-time multi-token prediction heads that are removed before export. The architecture emerges from a cross-disciplinary design process that combines recent language-model advances with ideas from mathematical approximation, morphogenetic local-update systems, and biologically motivated efficiency constraints. The resulting model is best understood as a byte-native recursive transformer rather than a full Byte Latent Transformer (BLT): it preserves direct byte modeling while using compact latent attention, NCA-style initialization, and mixed-precision quantization with ternary packing for selected backbone tensors. This paper formalizes the architectural design, training pipeline, and compression strategy that define the current model family.
+\end{abstract}
+
+\section{Introduction}
+Compact language modeling changes the design problem for autoregressive sequence models. When serialized size, training horizon, and deployment efficiency are all treated as first-class constraints, standard transformer scaling recipes become inadequate: large embedding tables, fully distinct layers, and post-hoc compression consume too much capacity relative to the modeling gains they provide.
+
+This paper presents a byte-level recursive transformer architecture developed through an original line of research on compact language models. The model pursues parameter efficiency through direct byte inputs, recursive reuse of a small block bank, absorbed low-rank attention, routed low-rank specialization, and aggressive mixed-precision export. Several components are informed by recent language-model literature---including BLT-style byte modeling \citep{pagnoni2024blt}, universal or recurrent parameter sharing \citep{dehghani2019universal,lan2020albert}, low-rank adaptation \citep{hu2021lora}, sparse routing \citep{fedus2022switch}, KAN-style nonlinear bases \citep{liu2024kan}, BitNet-style ternary parameterization \citep{ma2024bitnet}, and DeepSeek-V3 motifs such as MLA, auxiliary-loss-free load balancing, and multi-token prediction \citep{deepseek2025v3}. However, the model is intentionally narrower than those full systems. In particular, it is \emph{not} a full BLT, \emph{not} a full manifold-constrained hyper-connection stack, and \emph{not} a full DeepSeek-V3 reproduction.
+
+A distinguishing aspect of the project is its cross-disciplinary design process. The architecture was shaped not only by standard transformer research, but also by ideas from mathematical approximation theory, morphogenetic local-update dynamics, and biologically motivated efficiency principles. Some of these influences appear directly, such as KAN-style basis functions and NCA-style initialization, while others act more indirectly as heuristics for recurrence, constrained information transport, and structured parameter reuse.
+
+The paper therefore has two aims: to define the model family precisely, and to separate implemented mechanisms from broader design inspirations while the empirical study continues to mature.
+
+\section{Problem Setting and Design Objectives}
+This work studies tokenizer-agnostic language modeling on FineWeb, evaluated primarily in bits per byte (BPB) together with standard token cross-entropy \citep{penedo2024fineweb}. The central design objective is to maximize modeling quality under a compact serialized footprint, making storage-efficient representations and post-training compression part of the architecture itself rather than a downstream engineering step.
+
+The model uses a byte-level frontend with vocabulary size 260: four reserved special IDs and 256 raw UTF-8 byte values. This choice removes the need for a large subword vocabulary and keeps the input layer aligned with compression-oriented evaluation.
+
+From a systems perspective, this regime favors architectures that trade independent parameters for recurrence, low-rank structure, adaptive specialization, and compact export. The model analyzed here adopts exactly that stance: shared blocks are reused across loops, selected matrices are quantized to ternary form for export, and training-only components are discarded before final serialization.
+
+\section{Related Work}
+\paragraph{Transformer backbones.}
+The model inherits the basic autoregressive transformer framing from \citet{vaswani2017attention}, while its positional branch uses rotary embeddings in the style of RoFormer \citep{su2021roformer}.
+
+\paragraph{Parameter sharing and recurrence.}
+The recursive application of a small set of unique blocks is closer in spirit to Universal Transformers \citep{dehghani2019universal} and ALBERT-style parameter sharing \citep{lan2020albert} than to a standard deep stack with distinct weights at every layer.
+
+\paragraph{Low-rank adaptation and sparse routing.}
+The loop-conditioned expert updates draw on LoRA \citep{hu2021lora} and top-1 sparse routing ideas related to Switch Transformers \citep{fedus2022switch}. The routing bias update used here is better described as \emph{auxiliary-loss-free inspired} rather than a faithful reimplementation of the DeepSeek load-balancing mechanism \citep{deepseek2025v3}.
+
+\paragraph{Byte-level modeling.}
+The byte260 frontend used here is motivated by the same pressure that motivates BLT \citep{pagnoni2024blt}: removing large token vocabularies under a hard parameter budget. Nevertheless, the model does not implement BLT patching, entropy-based segmentation, or a latent patch hierarchy. It remains a direct byte-level autoregressive model.
+
+\paragraph{Efficient attention and nonlinear sublayers.}
+The attention module is clearly inspired by low-rank latent attention formulations such as DeepSeek MLA \citep{deepseek2025v3}, but the actual code uses one absorbed content matrix and a separate positional branch rather than the full training/inference system of that report. Likewise, the feedforward module borrows the idea of learned basis functions from KANs \citep{liu2024kan}, but implements a lightweight polynomial-plus-rational basis inside a standard two-projection block rather than a canonical spline-based KAN.
+
+\paragraph{Low-bit parameterization and cellular initialization.}
+The forward path and export pipeline incorporate BitNet-style ternary quantization for selected backbone tensors \citep{ma2024bitnet}. The initialization procedure used here is \emph{NCA-style procedural initialization}; conceptually it is closer to neural cellular automata-inspired local iterative structure generation than to a standard random Gaussian initialization \citep{mordvintsev2020growing}.
+
+\paragraph{Cross-disciplinary inspirations.}
+Beyond mainstream language-model design, the broader research program draws on mathematical approximation, morphogenetic computation, and efficiency motifs borrowed from other scientific domains. KAN-style basis functions reflect a transfer of approximation-theoretic ideas into compact sequence modeling \citep{liu2024kan}, while NCA-style initialization imports local growth rules as a structured prior for weight formation \citep{mordvintsev2020growing}. More broadly, the project is guided by the intuition that compact intelligence benefits from mechanisms that reuse, transport, and refine information efficiently rather than expanding parameter count indiscriminately.
+
+\section{Model Architecture}
+\subsection{High-Level Structure}
+Let $x_0 \in \mathbb{R}^{B \times T \times d}$ denote byte embeddings after an initial RMS normalization. The model maintains two streams, an \emph{activation} state $x$ and a \emph{carry} state $c$, initialized identically from the embeddings. It then executes nested loops over \texttt{num\_loops} and \texttt{num\_unique\_blocks}; the same set of shared blocks is revisited on each loop, yielding an effective depth of
+\begin{equation}
+L_{\mathrm{eff}} = \texttt{num\_loops} \times \texttt{num\_unique\_blocks}.
+\end{equation}
+This recursive structure is the main source of depth expansion without linearly increasing parameter count. Figure~\ref{fig:gpt-overview} summarizes the implemented end-to-end data flow.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{gpt_recursive_architecture.png}
+    \caption{High-level recursive architecture of the proposed model. The shared block bank is reused across loops, while the multi-token prediction branch is active only during training.}
+    \label{fig:gpt-overview}
+\end{figure}
+
+\subsection{mHC-Lite-Inspired Carry Mixing}
+Each shared block begins with \texttt{MHCLiteMixer}, which mixes the current state and carry state using a single scalar gate:
+\begin{align}
+a &= \sigma(\alpha), \\
+x' &= a x + (1-a)c, \\
+c' &= (1-a)x + a c.
+\end{align}
+Because this mixer implements a two-stream convex combination between identity and swap, it is reasonable to describe it as \emph{mHC-lite-inspired}. It is not a full manifold-constrained hyper-connection mechanism, but it does preserve the intended design intuition of controlled information exchange across recurrent depth.
+
+\subsection{MLA-Inspired Absorbed Latent Attention}
+The causal attention submodule uses low-rank latent projections for the content pathway:
+\begin{align}
+q_{\mathrm{lat}} &= C_Q x, \\
+kv_{\mathrm{lat}} &= C_{KV} x.
+\end{align}
+Instead of materializing full query and key projections, the implementation stores an absorbed matrix
+\begin{equation}
+W_{KQ} = (W^{UK})^\top W^{UQ},
+\end{equation}
+and forms content queries as
+\begin{equation}
+q_{\mathrm{content}} = \mathrm{RMSNorm}(q_{\mathrm{lat}} W_{KQ}^{\top}),
+\end{equation}
+while keys are derived by normalizing the latent $kv_{\mathrm{lat}}$. This is the primary reason the module is best described as \emph{MLA-inspired} or \emph{absorbed latent attention}. It captures the low-rank and absorbed-weight intuition, but not the full MLA system as presented in DeepSeek-V3 \citep{deepseek2025v3}.
+
+Positional information is handled by a separate branch:
+\begin{align}
+q_{\mathrm{pos}} &= C_Q^{\mathrm{pos}} x, \\
+k_{\mathrm{pos}} &= C_K^{\mathrm{pos}} x,
+\end{align}
+followed by RoPE \citep{su2021roformer}. The final query and key tensors are concatenations of the content and positional branches, scaled by learned per-head gains, and passed into causal scaled dot-product attention. Values are produced from the shared latent via a projected matrix $W_{OV}$:
+\begin{equation}
+v = W_{OV} \, kv_{\mathrm{lat}}.
+\end{equation}
+The resulting submodule structure is shown in Figure~\ref{fig:mla-attention}.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{mla_attention_submodule.png}
+    \caption{Expanded view of the MLA-inspired absorbed latent attention module. The model separates a low-rank content path from a RoPE positional path before causal scaled dot-product attention.}
+    \label{fig:mla-attention}
+\end{figure}
+
+\subsection{KAN-Style Feedforward Layer}
+The feedforward block expands from $d$ to $m d$ channels, applies a learned basis function channelwise, and projects back to $d$. For hidden activation $u$, the implemented basis is
+\begin{equation}
+\phi(u) = c_1 u + c_2 u^2 + c_3 u^3 + c_4 \frac{u}{1 + r|u|},
+\end{equation}
+with learned coefficients $(c_1,c_2,c_3,c_4,r)$ per hidden channel. This is KAN-style in the sense that nonlinearity is parameterized with a richer learned basis than a fixed GELU/SwiGLU. However, it is not a canonical spline KAN \citep{liu2024kan}. The basis computation can optionally be dispatched through a Triton kernel when available.
+
+\subsection{Loop-Conditioned Routed LoRA Experts}
+Each block also contains \texttt{RoutedLoopLoRA}, a top-1 routed low-rank adapter conditioned on the loop index. For a selected expert $e$, the update has the form
+\begin{equation}
+\Delta x = \frac{\alpha}{r} B_e A_e x.
+\end{equation}
+Routing scores depend on the sequence-mean hidden state, a learned loop-dependent bias, and an adaptive expert bias buffer. During training, an EMA of expert utilization updates this bias toward uniform usage. This is an ALFLB-inspired mechanism rather than an exact reproduction of the DeepSeek routing rule.
+
+\subsection{Residual Scaling, Output Layer, and Training-Only Heads}
+The block output is added back through learned per-channel residual scales for attention, KAN feedforward, and LoRA branches. After all loops, a final RMSNorm is applied. Output logits are produced either by tied embeddings or by a separate output projection, then passed through a tanh soft cap before cross-entropy loss.
+
+When \texttt{mtp\_steps} is positive, the model instantiates small low-rank \texttt{MTPHead}s that predict multiple future offsets during training. These auxiliary heads densify supervision but are not intended to remain in the final artifact. The export path explicitly strips them when configured to do so.
+Figure~\ref{fig:block-internals} shows the repeated block in more detail, including the carry mixer, attention branch, KAN branch, and routed LoRA branch.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.74\linewidth]{block_internal_architecture.png}
+    \caption{Internal structure of one shared recursive block. The carry stream is mixed with the main hidden state before the attention, KAN-style feedforward, and routed loop-LoRA residual branches are applied.}
+    \label{fig:block-internals}
+\end{figure}
+
+\section{Training and Export Pipeline}
+\subsection{Data and Evaluation}
+Training uses byte-level FineWeb shards and reports both token cross-entropy and tokenizer-agnostic BPB \citep{penedo2024fineweb}. In the byte accounting used here, raw byte tokens contribute one byte while reserved specials contribute zero bytes.
+
+\subsection{Optimization}
+Training is CUDA-only and optionally distributed with DDP. The code partitions optimization into several groups: tied token embeddings use Adam, matrix-shaped transformer parameters use Muon, and lower-dimensional control parameters use Adam. Learning rates are warmed up indirectly through a compile/warmup phase and then decayed with a cosine-style warmdown tied either to iterations or remaining wall-clock budget.
+
+The implementation also supports:
+\begin{itemize}
+    \item NCA-style initialization for selected shared backbone matrices;
+    \item optional gradient clipping;
+    \item stochastic weight averaging in the final wall-clock window; and
+    \item optional \emph{nuclear TTT} during validation, restricted to loop-LoRA parameters and applied only on past context within the evaluation stream.
+\end{itemize}
+The last mechanism should be described carefully in the final empirical study because it changes the boundary between static inference and adaptive evaluation and therefore deserves separate ablation treatment.
+
+\subsection{Compact Model Export}
+At the end of training, the model is serialized to both raw and compressed forms. The compact export path uses a mixed scheme:
+\begin{enumerate}
+    \item selected shared backbone matrices can be ternarized using absmean scaling and packed in base-3 groups;
+    \item other large floating-point tensors are quantized to int8, typically with per-row scales for matrices;
+    \item some small tensors are retained in reduced precision to avoid metadata overhead; and
+    \item certain routed-LoRA tensors may remain in float8/int8-like compact form depending on availability.
+\end{enumerate}
+After serialization, the compressed blob is zlib-compressed, reloaded, dequantized, and re-evaluated. Reported final metrics therefore correspond to the round-tripped compressed model rather than only the pre-export training state.
+
+\section{Experimental Setup}
+The full quantitative campaign is ongoing, so the protocol fields below will be finalized once the multi-seed runs and ablations stabilize.
+
+\subsection{Reference Configuration}
+Unless otherwise stated, experiments should be reported with explicit model size, loop count, latent ranks, routing dimensions, quantization flags, training duration, and data scope. The present model family uses byte260 inputs, shared blocks, low-rank latent attention, KAN-style feedforward layers, loop-routed LoRA experts, and training-only MTP heads.
+
+\subsection{Protocol Fields Pending Finalization}
+The finalized empirical section will report:
+\begin{itemize}
+    \item \textbf{Hardware configuration:} [\emph{To be reported}]
+    \item \textbf{Training duration:} [\emph{To be reported}]
+    \item \textbf{Data scope:} [\emph{To be reported}]
+    \item \textbf{Final hyperparameters:} [\emph{To be reported}]
+    \item \textbf{Seed protocol:} [\emph{To be reported}]
+\end{itemize}
+
+\subsection{Recommended Ablations}
+A final experimental section should, at minimum, compare:
+\begin{enumerate}
+    \item recursive depth versus non-recursive depth at matched artifact size;
+    \item absorbed latent attention versus a simpler causal attention baseline;
+    \item KAN-style basis versus a standard MLP or SwiGLU replacement;
+    \item routed loop-LoRA versus no LoRA or ungated LoRA;
+    \item MTP on versus off during training;
+    \item ternary export on versus off; and
+    \item NCA-style initialization on versus off.
+\end{enumerate}
+
+\section{Results}
+The empirical campaign is still underway, so Tables~\ref{tab:main-results} and \ref{tab:ablations} are included as structured result slots for the finalized multi-seed study.
+
+\begin{table}[t]
+\centering
+\caption{Primary quantitative outcomes to be populated as the ongoing experiments converge.}
+\label{tab:main-results}
+\begin{tabular}{lcc}
+\toprule
+Metric & Value & Notes \\
+\midrule
+Validation BPB & [\emph{To be reported}] & Post-serialization evaluation \\
+Validation loss & [\emph{To be reported}] & Natural-log cross-entropy \\
+Parameter count & [\emph{To be reported}] & Effective model footprint before export \\
+Compressed model size (bytes) & [\emph{To be reported}] & Serialized model size \\
+Training runtime & [\emph{To be reported}] & End-to-end wall-clock \\
+Evaluation runtime & [\emph{To be reported}] & Post-serialization evaluation \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Suggested ablation template.}
+\label{tab:ablations}
+\begin{tabular}{lcc}
+\toprule
+Variant & BPB & Delta vs.\ base \\
+\midrule
+Base recursive model & [\emph{To be reported}] & --- \\
+    \quad w/o MTP & [\emph{To be reported}] & [\emph{To be reported}] \\
+    \quad w/o routed loop-LoRA & [\emph{To be reported}] & [\emph{To be reported}] \\
+    \quad w/o ternary export & [\emph{To be reported}] & [\emph{To be reported}] \\
+    \quad w/o NCA init & [\emph{To be reported}] & [\emph{To be reported}] \\
+    \quad standard MLP replacement & [\emph{To be reported}] & [\emph{To be reported}] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At this stage, the clearest conclusion is architectural: the model couples byte-native inputs, recurrence, low-rank specialization, and compact export into a single research program. Quantitative claims will be expanded once the ongoing experimental campaign is complete.
+
+\section{Discussion}
+The architecture demonstrates a coherent strategy for compact language modeling. Byte-level inputs remove the need for a large tokenizer embedding table. Recurrence converts computation into effective depth. Low-rank latent attention and loop-conditioned LoRA experts add expressivity without requiring a fully unique stack. MTP densifies supervision without increasing deployment cost. Finally, mixed-precision export logic treats serialization as part of the model-design problem rather than an afterthought.
+
+A notable aspect of the work is that it did not emerge from a single lineage of transformer modifications. Instead, it is a synthesis of language-model engineering with cross-disciplinary design motifs. Approximation-theoretic ideas motivate the KAN layer, morphogenetic local rules motivate NCA-style initialization, and biologically informed efficiency intuitions motivate repeated reuse of a small backbone with explicit information transport. The resulting architecture is therefore best understood as a hybrid research program in which some cross-domain ideas already appear as explicit mechanisms, while others remain guides for future iterations.
+
+At the same time, several limitations should be stated plainly.
+\begin{itemize}
+    \item The model is \textbf{not} a full BLT: there is no dynamic byte patching or latent patch hierarchy.
+    \item The carry mixer is \textbf{not} full manifold-constrained hyper-connections.
+    \item The attention block is \textbf{MLA-inspired}, not a complete reproduction of DeepSeek MLA.
+    \item The KAN feedforward is a lightweight basis-function approximation rather than a canonical spline KAN.
+    \item The routed LoRA mechanism is only one narrow form of conditional capacity; it should not be overstated as a general MoE replacement.
+    \item Some evaluation behavior, especially validation-time adaptation, is protocol-sensitive and may not transfer cleanly to static inference settings.
+\end{itemize}
+
+These caveats do not weaken the scientific value of the architecture; rather, they clarify the manuscript's scope and keep the claims aligned with the current model.
+
+\section{Conclusion}
+We presented a byte-level recursive transformer for compact language modeling that combines BLT-inspired byte modeling, mHC-lite-inspired carry mixing, MLA-inspired absorbed latent attention, KAN-style feedforward layers, loop-conditioned routed LoRA experts, training-time MTP densification, and a compact mixed-precision export path. More broadly, the work argues for a cross-disciplinary route to novel language-model architectures, where ideas from mathematics, morphogenesis, and efficiency-constrained dynamical systems are translated into practical architectural choices. Comprehensive quantitative results will be expanded as the ongoing study reaches a stable configuration.
+
+\appendix
+\section{Appendix}
+\subsection{Reproducibility Checklist}
+\begin{itemize}
+    \item Implementation release or archival snapshot: [\emph{To be reported}]
+    \item Exact experimental configuration: [\emph{To be reported}]
+    \item Hardware and software stack: [\emph{To be reported}]
+    \item Multi-seed protocol: [\emph{To be reported}]
+    \item Supplementary artifacts and figures: [\emph{To be reported}]
+\end{itemize}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

@@ -6,6 +6,24 @@ modded-nanogpt
 data/datasets
 data/manifest.json
 data/docs_selected.jsonl
+*.int8.ptz
+*.pt
 .mypy_cache/
 .venv
 logs/
+
+# LaTeX build artifacts (ignore generated files in documentation/latex)
+documentation/latex/*.aux
+documentation/latex/*.log
+documentation/latex/*.out
+documentation/latex/*.toc
+documentation/latex/*.synctex.gz
+documentation/latex/*.pdf
+documentation/latex/*.fls
+documentation/latex/*.fdb_latexmk
+documentation/latex/*.bbl
+documentation/latex/*.blg
+documentation/latex/*.xdv
+documentation/latex/*_minted*
+documentation/latex/_minted*/
+documentation/latex/build/

@@ -1,0 +1,98 @@
+digraph ByteRecursiveTransformerFamily {
+  graph [
+    rankdir=LR,
+    pad=0.30,
+    nodesep=0.55,
+    ranksep=0.90,
+    bgcolor="white",
+    fontname="Helvetica",
+    fontsize=24,
+    labelloc="t",
+    label="Byte-level recursive transformer model family"
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    fontname="Helvetica",
+    fontsize=16,
+    penwidth=1.5,
+    color="#355070",
+    fillcolor="#F8FBFF",
+    margin="0.18,0.12"
+  ];
+
+  edge [
+    color="#4A5568",
+    penwidth=1.8,
+    arrowsize=0.8,
+    fontname="Helvetica",
+    fontsize=12
+  ];
+
+  bytes [label="Raw UTF-8 byte stream\nbyte-native sequence model", fillcolor="#FFF7ED", color="#C05621"];
+  embed [label="Compact byte embedding\n260-symbol frontend"];
+  state_init [label="Initial latent state\nx₀ = RMSNorm(embedding)\ncarry c₀ = x₀", fillcolor="#F3F8FF"];
+
+  subgraph cluster_backbone {
+    label="Shared recursive backbone";
+    color="#8AA5C8";
+    penwidth=1.6;
+    style="rounded";
+
+    loop_clock [label="Recursive depth schedule\nL_eff = num_loops × num_unique_blocks", fillcolor="#EEF4FB", color="#577399"];
+
+    subgraph cluster_bank {
+      label="Reusable block bank";
+      color="#B9CCE5";
+      style="rounded,dashed";
+
+      b1 [label="Shared block 1"];
+      b2 [label="Shared block 2"];
+      b3 [label="⋯"];
+      b4 [label="Shared block N"];
+    }
+
+    refine [label="Iterative refinement of\nactivation state x and carry state c", fillcolor="#EEF9F6", color="#2F855A"];
+  }
+
+  subgraph cluster_block_semantics {
+    label="Per-block inductive biases";
+    color="#D6C5F5";
+    style="rounded,dashed";
+
+    mix [label="mHC-lite carry mixing\ncontrolled exchange across depth", fillcolor="#FFF8E8", color="#B7791F"];
+    attn [label="Absorbed latent attention\nlow-rank content + RoPE position", fillcolor="#EDF7FF", color="#2B6CB0"];
+    kan [label="KAN-style basis expansion\nricher nonlinear channel dynamics", fillcolor="#F6F0FF", color="#6B46C1"];
+    lora [label="Loop-conditioned routed LoRA\nsmall specialists on shared weights", fillcolor="#FFF5F0", color="#C05621"];
+  }
+
+  final_norm [label="Final normalization\nstabilized terminal representation"];
+  decoder [label="Byte logits / language-model head\n tied embedding or output projection"];
+  loss [label="Autoregressive objective\nnext-byte prediction", fillcolor="#FDECEC", color="#C53030"];
+  mtp [label="Optional training-only MTP heads\nextra future-byte supervision\nremoved at export", style="rounded,dashed,filled", fillcolor="#FFF6F6", color="#C05621"];
+
+  export [label="Compact artifact pathway\nternary/int8-aware export", fillcolor="#F4FBF4", color="#2F855A"];
+
+  bytes -> embed;
+  embed -> state_init;
+  state_init -> loop_clock;
+  loop_clock -> b1;
+  b1 -> b2;
+  b2 -> b3;
+  b3 -> b4;
+  b4 -> refine;
+  refine -> loop_clock [label="next loop", style=dashed, color="#2F855A", fontcolor="#2F855A"];
+  refine -> final_norm [label="after final recurrence"];
+  final_norm -> decoder;
+  decoder -> loss;
+  final_norm -> mtp [style=dashed, color="#C05621", fontcolor="#C05621"];
+  mtp -> loss [style=dashed, color="#C05621", fontcolor="#C05621"];
+  final_norm -> export [style=dotted, color="#2F855A", fontcolor="#2F855A"];
+
+  b2 -> mix [style=dotted, arrowhead=none];
+  b2 -> attn [style=dotted, arrowhead=none];
+  b2 -> kan [style=dotted, arrowhead=none];
+  b2 -> lora [style=dotted, arrowhead=none];
+
+}

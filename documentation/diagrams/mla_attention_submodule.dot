@@ -1,0 +1,89 @@
+digraph MLAAttentionSubmodule {
+  graph [
+    rankdir=LR,
+    pad=0.25,
+    nodesep=0.55,
+    ranksep=0.85,
+    bgcolor="white",
+    fontname="Helvetica",
+    fontsize=22,
+    labelloc="t",
+    label="CausalSelfAttention: absorbed low-rank MLA-style attention"
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    fontname="Helvetica",
+    fontsize=15,
+    color="#264653",
+    fillcolor="#F8FBFD",
+    margin="0.16,0.10"
+  ];
+
+  edge [
+    color="#4B5563",
+    penwidth=1.8,
+    arrowsize=0.8,
+    fontname="Helvetica",
+    fontsize=12
+  ];
+
+  x [label="Input x\n[B, T, 1520]"];
+
+  subgraph cluster_content {
+    label="Content path";
+    color="#7AA6C2";
+    style="rounded";
+
+    q_lat [label="c_q_lat\n1520 \u2192 384"];
+    kv_lat [label="c_kv_lat\n1520 \u2192 512"];
+    w_kq [label="Absorbed W^KQ\n[512 \u00d7 384]", fillcolor="#EEF7FC", color="#2C7DA0"];
+    q_content [label="q_content\nRMSNorm(q_lat @ W^KQ)\nexpand across 8 heads", fillcolor="#EEF7FC", color="#2C7DA0"];
+    k_content [label="k_content\nRMSNorm(kv_lat)\nexpand across 8 heads", fillcolor="#EEF7FC", color="#2C7DA0"];
+    v_proj [label="W^OV(kv_lat)\n512 \u2192 1520", fillcolor="#EEF7FC", color="#2C7DA0"];
+  }
+
+  subgraph cluster_pos {
+    label="Positional RoPE path";
+    color="#B794F4";
+    style="rounded";
+
+    q_pos [label="c_q_pos\n1520 \u2192 8 \u00d7 pos_dim"];
+    k_pos [label="c_k_pos\n1520 \u2192 8 \u00d7 pos_dim"];
+    rope [label="Rotary embedding\npos_dim = min(32, head_dim)", fillcolor="#F7F1FD", color="#6B46C1"];
+  }
+
+  q_merge [label="Concatenate\nq = [q_content, q_pos]"];
+  k_merge [label="Concatenate\nk = [k_content, k_pos]"];
+  q_gain [label="Per-head q_gain"];
+  v_heads [label="Reshape to heads\nv: [B, 8, T, 190]"];
+  sdpa [label="Scaled dot-product attention\ncausal=True", fillcolor="#F3FBF7", color="#2F855A"];
+  merge [label="Merge heads\n[B, T, 1520]"];
+  y [label="Attention output y"];
+
+  x -> q_lat;
+  x -> kv_lat;
+  q_lat -> w_kq;
+  w_kq -> q_content;
+  kv_lat -> k_content;
+  kv_lat -> v_proj;
+
+  x -> q_pos;
+  x -> k_pos;
+  q_pos -> rope;
+  k_pos -> rope;
+
+  q_content -> q_merge;
+  rope -> q_merge [label="q_pos"];
+  k_content -> k_merge;
+  rope -> k_merge [label="k_pos"];
+
+  q_merge -> q_gain;
+  q_gain -> sdpa [label="q"];
+  k_merge -> sdpa [label="k"];
+  v_proj -> v_heads;
+  v_heads -> sdpa [label="v"];
+  sdpa -> merge;
+  merge -> y;
+}
