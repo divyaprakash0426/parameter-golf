@@ -41,7 +41,21 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--logs-dir", default=str(root / "logs" / "nca_sweep_cluster"))
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--max-wallclock-seconds", type=int, default=120)
-    p.add_argument("--timeout-sec", type=float, default=0.0, help="Subprocess timeout; <=0 disables.")
+    # Default subprocess timeout: 900s (15 min) covers first-run torch.compile warmup
+    # (~10 min compilation) + 120s training + eval/export overhead.  Set to 0 to disable.
+    p.add_argument("--timeout-sec", type=float, default=900.0, help="Subprocess timeout; <=0 disables.")
+    # Shared Inductor / Triton cache dirs — all subprocesses point here so only the
+    # first combo pays the torch.compile compilation cost (~10 min on H100).
+    p.add_argument(
+        "--inductor-cache-dir",
+        default=str(root / ".cache" / "inductor"),
+        help="Persistent torch.compile / Inductor cache shared across all sweep runs.",
+    )
+    p.add_argument(
+        "--triton-cache-dir",
+        default=str(root / ".cache" / "triton"),
+        help="Persistent Triton JIT cache shared across all sweep runs.",
+    )
     p.add_argument("--resume", action="store_true", default=True)
     p.add_argument("--no-resume", dest="resume", action="store_false")
     p.add_argument("--dry-run", action="store_true")
@@ -117,6 +131,8 @@ def run_one(
     nca_mix: float,
     nca_steps: int,
     extra_env: list[str],
+    inductor_cache_dir: str = "",
+    triton_cache_dir: str = "",
 ) -> dict[str, object]:
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"nca_cluster_mix{nca_mix:.1f}_steps{nca_steps}_{ts}"
@@ -135,6 +151,14 @@ def run_one(
             "MAX_WALLCLOCK_SECONDS": str(max_wallclock_seconds),
         }
     )
+    # Share compiled kernel cache across all subprocesses so only the first run
+    # pays the torch.compile (~10 min) and Triton JIT compilation cost.
+    if inductor_cache_dir:
+        Path(inductor_cache_dir).mkdir(parents=True, exist_ok=True)
+        env["TORCHINDUCTOR_CACHE_DIR"] = inductor_cache_dir
+    if triton_cache_dir:
+        Path(triton_cache_dir).mkdir(parents=True, exist_ok=True)
+        env["TRITON_CACHE_DIR"] = triton_cache_dir
     apply_extra_env(env, extra_env)
 
     cmd = ["torchrun", "--nproc_per_node=8", train_script]
@@ -221,6 +245,8 @@ def main() -> int:
                 nca_mix=mix,
                 nca_steps=steps,
                 extra_env=args.extra_env,
+                inductor_cache_dir=args.inductor_cache_dir,
+                triton_cache_dir=args.triton_cache_dir,
             )
             append_row_locked(output_csv, row)
             print(
