@@ -11,6 +11,9 @@ data/docs_selected.jsonl
 .mypy_cache/
 .venv
 logs/
+.local_cache/
+documentation/
+Parameter Golf_ Extreme Engineering Strategies.md
 
 # LaTeX build artifacts (ignore generated files in documentation/latex)
 documentation/latex/*.aux
