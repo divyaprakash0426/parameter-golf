@@ -1,1 +1,0 @@
-Implemented the byte260 frontend and recursive MLA/mHC-lite/KAN/BitNet model, proved a 1520-dim export fits the 16 MB cap, built NCA sweep tooling, and fixed a torch.compile cache issue that was wasting cluster wall-clock on recompilation.
